@@ -1,0 +1,193 @@
+
+
+
+
+///////////////////////////parameter///////////////////////////////////////////
+p:=2;
+e:=20;
+v:=10;
+o:=7;
+m:=5;
+l:=1;
+D:=7;
+
+n:=v+o;
+q:=p^e;
+field:=GF(q);
+PR<[x]>:=PolynomialRing(field,n,"glex");
+
+
+
+
+////////////////////////////////////////////////////////////////////////////
+// Returns the remainder of f modulo the ideal <x_1^(p^l), ..., x_n^(p^l)>.
+////////////////////////////////////////////////////////////////////////////
+
+function TruncateByPower(f)     
+
+    mons := Monomials(f);
+
+    g := Parent(f)!0;
+
+    for m in mons do
+        ok := true;
+
+        for i in [1..n] do
+            if Degree(m, i) ge p^l then
+                ok := false;
+                break;
+            end if;
+        end for;
+
+        if ok then
+            g +:= MonomialCoefficient(f, m) * m;
+        end if;
+    end for;
+    return g;
+end function;
+
+
+
+
+///////////////////////// UOV key generation /////////////////////////////////
+// Generates a random UOV public key from the secret transformation TT.
+/////////////////////////////////////////////////////////////////////////////
+
+TT := Random(GeneralLinearGroup(n, field));
+
+
+FF := [VerticalJoin(HorizontalJoin(RandomMatrix(field,v,v),RandomMatrix(field,v,o)),HorizontalJoin(RandomMatrix(field,o,v), ZeroMatrix(field,o,o))): i in [1..m]];
+
+PP := [Transpose(TT)*FF[i]*TT : i in [1..m]];
+
+Xvec := Vector([x[i] : i in [1..n]]);
+
+pub := [(Xvec*RMatrixSpace(PR,n,n)!PP[i]*Transpose(Matrix(Xvec)))[1]: i in [1..m]];
+
+
+////////////////////////////////// step 1 /////////////////////////////////////
+// Constructs the truncated Macaulay matrix for the public polynomials pub.
+///////////////////////////////////////////////////////////////////////////////
+
+
+mon_D_2 := [];
+for a in MonomialsOfDegree(PR,D-2) do
+    if Max([Degree(a,i): i in [1..n]]) lt p^l then
+        Append(~mon_D_2,a);
+    end if;
+end for;
+
+equation:=&cat[[mon_D_2[a]*pub[b]: a in [1..#mon_D_2]]: b in [1..#pub]];
+
+mon_D := [];
+for m in MonomialsOfDegree(PR, D) do
+    if forall{i : i in [1..n] | Degree(m,i) lt p^l} then
+        Append(~mon_D, m);
+    end if;
+end for;
+    
+Mac := Matrix(field,[[MonomialCoefficient(equation[i],j): j in mon_D]: i in [1..#equation]]);
+
+
+////////////////////////////////// step 2 //////////////////////////////////////////////////
+// Computes a kernel vector from the Macaulay matrix Mac and converts it into a polynomial
+// using the dual monomial basis.
+/////////////////////////////////////////////////////////////////////////////////////////////
+
+K := Kernel(Transpose(Mac));
+
+kv := Basis(K)[1]; // kernel vector
+
+T := &*[ x[i]^(p^l - 1) : i in [1..n] ];   // max degree monomial
+
+mon_D_dual := [ T / mon_D[i] :  i in [1..#mon_D]];  // dual monomial basis of mon_D
+
+h := PR!&+[ kv[i]*mon_D_dual[i] : i in [1..#mon_D] ]; // corresponding kernel polynomial of degree n*(p^l-1)-D
+
+
+///////////////////////// additional kernel polynomial pub_prod ////////////////////////////////
+// Constructs additional kernel polynomial P from the product of the public polynomials.
+////////////////////////////////////////////////////////////////////////////////////////
+
+pub_prod := &*pub;
+pub_prod := pub_prod^(p^l - 1);
+P := TruncateByPower(pub_prod);
+
+
+//////////////////////////////// step 3 //////////////////////////////////
+// Construct the matrix Q corresponding to the linear equations (10)
+//////////////////////////////////////////////////////////////////////////
+
+// Computes the truncated products x_i * h for i = 1,...,n.
+h1set := [TruncateByPower(x[i]*h)  : i in [1..n]]; 
+
+
+// Lists the monomials of degree n*(p^l-1)-D+1
+// whose individual variable exponents are all less than p^l.
+mon_dD := [];
+for m in MonomialsOfDegree(PR, n*(p^l-1)-D+1) do
+    if forall{i : i in [1..n] | Degree(m,i) lt p^l} then
+        Append(~mon_dD, m);
+    end if;
+end for;
+
+
+// Converts a polynomial into its coefficient vector
+// with respect to the monomial list mon_dD.
+function PolyToVectorDeg_dD(f) 
+
+    return Vector(field,[ MonomialCoefficient(f, m) : m in mon_dD ]);
+
+end function;
+
+
+// Constructs the coefficient matrix for the polynomials in kp1set.
+OKP := Matrix(field,[Eltseq(PolyToVectorDeg_dD(f)) : f in h1set]);  
+
+
+// Computes additional kernel polynomials obtained by multiplying
+// P by monomials of the specified degree, followed by truncation.
+// The degree of mono*P is n*(p^l-1)-D+1.
+Add_ker := [TruncateByPower(mono*P): mono in MonomialsOfDegree(PR,n*(p^l-1)-D-2*m*(p^l-1)+1)]; 
+
+
+// Constructs the coefficient matrix for Add_ker.
+AKP := Matrix(field,[Eltseq(PolyToVectorDeg_dD(f)) : f in Add_ker ]);
+
+
+// Combines the two coefficient matrices into Q.
+Q := VerticalJoin(OKP, AKP);
+
+
+//////////////////////////////// step 4 //////////////////////////////////
+// Recovers a candidate oil space from Q.
+//////////////////////////////////////////////////////////////////////////
+
+K := Kernel(Q);
+Lbasis := Basis(K);
+rows := [
+    Eltseq(Lbasis[i])[1..n] :
+    i in [1..#Lbasis] |
+    not IsZero(Vector(field,Eltseq(Lbasis[i])[1..n]))
+];
+
+L := Transpose(Matrix(field, rows));
+
+Oilsubspace_candidate := Kernel(L);
+
+
+///////////////////////////////// Check /////////////////////////////////////
+// Check whether Oilsubspace_candidate is contained in the
+// oil space determined by the secret transformation TT.
+////////////////////////////////////////////////////////////////////////////
+
+TT_v := Submatrix(TT, 1, 1, v, n);
+OilSpace := Nullspace(Transpose(TT_v));
+
+if Oilsubspace_candidate subset OilSpace then
+    print "Attack successful";
+else
+    print "Attack failed";
+end if;
+
+

@@ -1,0 +1,220 @@
+///////////////////////////////////////////////////////////////////////////////
+// UOV Dimension Simulator with Automatic Conjecture 1 Verification
+// Supports all modes.
+//
+//   v              : number of vinegar variables
+//   o              : number of oil variables
+//   m              : number of public-key polynomials
+//   e              : extension degree of the finite field (q = p^e)
+//   break_on_match : true  - terminate when the condition is met
+//                    false - continue until all degrees have been tested
+//                    Conjecture 1 is checked automatically in both modes.
+///////////////////////////////////////////////////////////////////////////////
+procedure UOV_Dimension_Simulator_Var(p,v, o, m, e, break_on_match)
+
+    
+    q := p^e;
+    field := GF(q);
+    n := v + o;
+
+    // 1. Define the polynomial ring
+    PR<[x]> := PolynomialRing(field, n, "glex");
+
+    // 2. Define the truncation ideal J = <x_1^p, ..., x_n^p>
+    J_ideal := ideal< PR | [x[i]^(p) : i in [1..n]] >;
+
+    // 3. Define the truncated polynomial ring as the quotient ring R
+    R, to_R := PR / J_ideal;
+
+ //////////////////////// Internal Helper Functions ///////////////////////////////
+
+    MonomialsInTruncatedRing := function(d)
+        mons := [];
+        for m_mon in MonomialsOfDegree(PR, Integers()!d) do
+            if NormalForm(m_mon, J_ideal) eq m_mon then
+                Append(~mons, m_mon);
+            end if;
+        end for;
+        return mons;
+    end function;
+
+    IdealPartMatrix := function(f_poly, d)
+        degf := TotalDegree(f_poly);
+        if d lt degf then return Matrix(field, 0, 0, []); end if;
+        
+        mon_d := MonomialsInTruncatedRing(d);
+        if #mon_d eq 0 then return Matrix(field, 0, 0, []); end if;
+        
+        f_R := to_R(f_poly);
+        
+        rows := [];
+        for mono in MonomialsInTruncatedRing(d - degf) do
+            g_R := to_R(mono) * f_R;
+            g := PR ! g_R;
+            Append(~rows, [MonomialCoefficient(g, md) : md in mon_d]);
+        end for;
+        return Matrix(field, rows);
+    end function;
+
+    PublicIdealMatrix := function(pub_list, d)
+        mon_d := MonomialsInTruncatedRing(d);
+        if #mon_d eq 0 then return Matrix(field, 0, 0, []); end if;
+        
+        rows := [];
+        if d lt 2 then
+            return Matrix(field, 0, #mon_d, []);
+        else
+            for p_i in pub_list do
+                p_i_R := to_R(p_i);
+                for mono in MonomialsInTruncatedRing(d - 2) do
+                    g := PR ! (to_R(mono) * p_i_R);
+                    Append(~rows, [MonomialCoefficient(g, md) : md in mon_d]);
+                end for;
+            end for;
+        end if;
+        return Matrix(field, rows);
+    end function;
+
+    //////////////////////// Key Generation of UOV ////////////////////////////////////////
+
+    TT := Random(GeneralLinearGroup(n, field));
+
+    pub := [];
+    for k in [1..m] do
+        FF_k := VerticalJoin(HorizontalJoin(RandomMatrix(field, v, v), RandomMatrix(field, v, o)),
+                             HorizontalJoin(RandomMatrix(field, o, v), ZeroMatrix(field, o, o)));
+        
+        PP_k := Transpose(TT) * FF_k * TT;
+        
+        p_k := PR!0;
+        for i in [1..n] do
+            for j in [1..n] do
+                coeff := PP_k[i, j];
+                if coeff ne field!0 then
+                    p_k +:= coeff * x[i] * x[j];
+                end if;
+            end for;
+        end for;
+        Append(~pub, p_k);
+    end for;
+
+    //////////////////////// Construction of Target Polynomials //////////////////////////////
+
+
+    pub_prod_R := &*[to_R(p_i) : p_i in pub];
+    P := PR ! (pub_prod_R^(p - 1));
+
+    M_poly := PR! &*[(&+[TT[i,j] * to_R(x[j]) : j in [1..n]])^(p - 1): i in [1..v]];
+
+    //////////////////////// Loop Computation and Output //////////////////////////////
+
+    shift := 2 * m * (p - 1); 
+    max_d := (n - 2 * m) * (p - 1); 
+    mid_threshold := Ceiling((n - 2*m) * (p-1) / 2);
+
+    print "=================================================================================================";
+    printf "Testing Parameters: (q, v, o, m) = (%o, %o, %o, %o) | 2m(p-1) = %o, min_threshold = %o\n", q, v, o, m, shift, mid_threshold;
+    printf "Mode: break_on_match = %o\n", break_on_match;
+    print "=================================================================================================";
+    print "d   | D   | <P>_D  | <M>_D  | <P,M>_D  | (R/I)_d | (R/I)_(dual) | R_D   | Conjecture 1 Check";
+    print "-------------------------------------------------------------------------------------------------";
+
+    for d_val in [0..max_d] do
+        D_val := d_val + shift;
+        
+        dim_R_D := #MonomialsInTruncatedRing(D_val);
+        dim_R_d := #MonomialsInTruncatedRing(d_val);
+        dim_R_dual := #MonomialsInTruncatedRing((n - 2 * m) * (p - 1) - d_val);
+        
+        Mat_P := IdealPartMatrix(P, D_val);
+        Mat_M := IdealPartMatrix(M_poly, D_val);
+        
+        dim_P := Rank(Mat_P);
+        dim_M := Rank(Mat_M);
+        
+        r_P := NumberOfRows(Mat_P);
+        r_M := NumberOfRows(Mat_M);
+        
+        if r_P eq 0 and r_M eq 0 then
+            dim_PM := 0;
+        elif r_P eq 0 then
+            dim_PM := dim_M;
+        elif r_M eq 0 then
+            dim_PM := dim_P;
+        else
+            Mat_PM := VerticalJoin(Mat_P, Mat_M);
+            dim_PM := Rank(Mat_PM);
+        end if;
+        
+        Mat_I_d := PublicIdealMatrix(pub, d_val);
+        dim_I_d := Rank(Mat_I_d);
+        dim_quot_d := dim_R_d - dim_I_d;
+        
+        dual_deg := (n - 2 * m) * (p - 1) - d_val;
+        if dual_deg lt 0 then
+            dim_quot_dual := 0;
+        else
+            Mat_I_dual := PublicIdealMatrix(pub, dual_deg);
+            dim_I_dual := Rank(Mat_I_dual);
+            dim_quot_dual := dim_R_dual - dim_I_dual;
+        end if; 
+        
+        // --------------------------------------------------------------------
+        // Automatic Conjecture 1 Verification for All Modes
+        // --------------------------------------------------------------------
+        check_i := false;
+        check_ii := false;
+        check_iii := false;
+        
+        // (i) Check whether equality holds.
+        theoretical_upper_bound := Minimum(dim_quot_d, dim_quot_dual);
+        if dim_P eq theoretical_upper_bound then
+            check_i := true;
+        end if;
+        
+        // (ii) Check the dimension formulas for the two cases.
+        if d_val lt mid_threshold then
+            if dim_P eq dim_quot_d then check_ii := true; end if;
+        else
+            if dim_P eq dim_quot_dual then check_ii := true; end if;
+        end if;
+
+        // (iii) Check the direct-sum decomposition or inclusion relations.
+        if d_val lt mid_threshold then
+            if dim_PM eq (dim_P + dim_M) then check_iii := true; end if;
+        else
+            if dim_PM eq dim_P then check_iii := true; end if;
+        end if;
+        
+        // Convert the verification results 
+        if check_i and check_ii and check_iii then
+            conj_check_str := "[OK] (i)(ii)(iii) Passed";
+        else
+            conj_check_str := "FAILED:";
+            if not check_i   then conj_check_str *:= " (i) "; end if;
+            if not check_ii  then conj_check_str *:= " (ii) "; end if;
+            if not check_iii then conj_check_str *:= " (iii) "; end if;
+        end if;
+
+        // Output
+        printf "%-3o | %-3o | %-6o | %-6o | %-8o | %-7o | %-12o | %-5o | %o\n", 
+           d_val, D_val, dim_P, dim_M, dim_PM, dim_quot_d, dim_quot_dual, dim_R_D, conj_check_str;
+
+        // Stop when dim <P>_D equals dim (R/I)_(dual), if break_on_match is true.
+        if break_on_match and (dim_P eq dim_quot_dual) then
+            print "-------------------------------------------------------------------------------------------------";
+            print "Termination condition met: dim <P>_D equals dim (R/I)_(dual).";
+            break;
+        end if;
+    end for;
+
+    print "=================================================================================================";
+
+end procedure;
+
+///////////////////////////////////////////////////////////////////////////////
+// Test of UOV_Dimension_Simulator_Var(p,v, o, m, e, break_on_match)
+///////////////////////////////////////////////////////////////////////////////
+
+
+UOV_Dimension_Simulator_Var(2, 6, 4, 4, 4, false);

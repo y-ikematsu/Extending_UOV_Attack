@@ -1,0 +1,167 @@
+
+
+////////////////////////
+// Computes T(a,b,p) 
+// Returns 0 if b < 0.
+////////////////////////
+
+function T(a,b,p)
+    if b lt 0 then
+        return 0;
+    end if;
+
+    s := 0;
+    for i in [0..Floor(b/p)] do
+        s +:= (-1)^i * Binomial(a,i) *
+              Binomial(b-p*i+a-1,a-1);
+    end for;
+
+    return s;
+end function;
+
+
+
+
+
+/////////////////////////////////////////////////////////////////
+// Computes the coefficients of the truncated Hilbert series
+//
+//   (1 + z + ... + z^(p-1))^n
+//   ---------------------------------  .
+//   (1 + z^2 + ... + z^(2(p-1)))^m
+//
+// up to degree deg.
+// Returns an array H, where H[i+1] is the coefficient of z^i.
+/////////////////////////////////////////////////////////////////
+
+function HilbertCoefficients(n,m,p,deg)   
+    R<z> := PowerSeriesRing(Rationals(), deg+1);
+
+    numerator := (&+[z^i : i in [0..p-1]])^n;
+    denominator := (&+[z^(2*i) : i in [0..p-1]])^m;
+
+    f := numerator / denominator;
+
+    H := [];
+    for i in [0..deg] do
+        Append(~H, Coefficient(f,i));
+    end for;
+
+    return H;  // H[i+1] is the coefficient of z^i in f.
+end function;
+
+
+
+
+
+
+/////////////////////////////////////////////////////////////////////
+// Finds the smallest D satisfying the specified Hilbert-coefficient
+// inequality, determines the applicable attack, and computes
+// the base-2 logarithm of its estimated complexity (in gates).
+//
+// Inputs:
+//   v, o : numbers of vinegar and oil variables
+//   m    : number of public polynomials
+//   p    : characteristic
+//   q    : size of the finite field
+//
+// 
+//   
+//
+// Returns:
+//   The applicable attack
+//   For our attack, its estimated complexity,
+//   the smallest valid D and the base-2 logarithm of the estimated
+//   complexity in gates, or "No valid D" if no such D is found.
+/////////////////////////////////////////////////////////////////////
+
+function Attack_and_Complexity(v,o,m,p,q)
+    n := v+o;
+
+    lower := n*(p-1) -
+             Ceiling((n+2*m)*(p-1)/2) + 2;
+
+    upper := o*(p-1);
+    deg := (n-2*m)*(p-1);
+    maxdeg := Max(upper,deg);
+
+    H := HilbertCoefficients(n,m,p,maxdeg);
+
+    D := -1;
+
+    for d in [Max(0,lower)..upper] do
+        lhs := H[d+1];
+
+        k := deg-d;
+        if k lt 0 then
+            hright := 0;
+        else
+            hright := H[k+1];
+        end if;
+
+        rhs := hright + T(o,o*(p-1)-d,p);
+
+        if lhs le rhs then
+            D := d;
+            break;
+        end if;
+    end for;
+
+    if D eq -1 then
+        return "No valid D";
+    end if;
+
+    print "D =", D;
+
+    if D gt deg then
+        return "Attack: Ran's or Jin et al.'s attack";     
+    else
+        print "Attack: Our attack";
+    end if;
+
+    if D gt deg then
+        hterm := 0;
+    else
+        hterm := H[deg-D+1];
+     end if;
+
+    A := T(n,D,p) - hterm - T(o,o*(p-1)-D,p)+ 1;
+
+    L := Log(2,q);
+    C := 3*Binomial(n+1,2)*A^2*(2*L^2+L);
+
+    print "Wiedemann XL Complexity =", Log(2,C);
+    
+    d2 := (n-2*m)*(p-1)-D+1;
+    B := T(n,d2,p) + n;
+    C2 := Log(2,B^3*(2*L^2+L));
+
+    print "Gaussian elimination complexity =", C2;
+
+    return D, Log(2,C);
+end function;
+
+
+
+Attack_and_Complexity(256,128,128,2,2);
+
+
+
+/////////////////////////////////////////////////////////////////////
+// Parameter search: m = o and v > o
+/////////////////////////////////////////////////////////////////////
+p := 2;
+e := 4;
+q := p^e;
+
+for o0 in [1..30] do
+    m0 := o0-2;
+
+    for v0 in [o0+1..3*o0] do
+        print "========================================";
+        print "v =", v0, ", o =", o0, ", m =", m0;
+
+        Attack_and_Complexity(v0,o0,m0,p,q);
+    end for;
+end for;
